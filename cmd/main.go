@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -201,7 +202,7 @@ func main() {
 		panic(err)
 	}
 
-	telegram.NewTelegramBotHandlers(subscriptionStore, raceWeekRepository).RegisterHandlers(b)
+	telegram.NewTelegramBotHandlers(subscriptionStore, subscriptionStore, raceWeekRepository).RegisterHandlers(b)
 
 	engine := f1calendar.NewEngine(
 		raceWeekRepository,
@@ -223,13 +224,22 @@ func main() {
 }
 
 func setCommands(ctx context.Context, b *bot.Bot) error {
-	ok, err := b.SetMyCommands(ctx, &bot.SetMyCommandsParams{
-		Commands: []models.BotCommand{
-			{Command: "/subscribe", Description: "subscribe to race week alerts"},
-			{Command: "/unsubscribe", Description: "unsubscribe from race week alerts"},
-			{Command: "/nextrace", Description: "get the next race week"},
-		},
+	commands := []models.BotCommand{
+		{Command: "subscribe", Description: "subscribe to race week alerts"},
+		{Command: "unsubscribe", Description: "unsubscribe from race week alerts"},
+		{Command: "nextrace", Description: "get the next race week"},
+	}
+	if err := setCommandScope(ctx, b, commands, nil); err != nil {
+		return err
+	}
+	privateCommands := slices.Concat(commands, []models.BotCommand{
+		{Command: "timezone", Description: "set or reset your time zone"},
 	})
+	return setCommandScope(ctx, b, privateCommands, &models.BotCommandScopeAllPrivateChats{})
+}
+
+func setCommandScope(ctx context.Context, b *bot.Bot, commands []models.BotCommand, scope models.BotCommandScope) error {
+	ok, err := b.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: commands, Scope: scope})
 	if err != nil {
 		return fmt.Errorf("setting bot commands: %w", err)
 	}

@@ -2,8 +2,11 @@ package f1calendar
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/alessio-perugini/f1calendarbot/pkg/subscription"
 )
 
 const (
@@ -18,39 +21,55 @@ type MessageSender interface {
 }
 
 type SubscribersLister interface {
-	GetAllSubscribedChats(ctx context.Context) ([]int64, error)
+	GetAllSubscribedChats(ctx context.Context) ([]subscription.Chat, error)
 }
 
-type AlertFn func(ctx context.Context, msg string)
+// SessionReminder holds the session and its absolute start time until broadcast.
+type SessionReminder struct {
+	Location string
+	Session  SessionToBeDone
+}
 
-// SendTelegramAlert broadcasts msg to every subscribed chat.
+func (r SessionReminder) message(timezone string) string {
+	startsAt := r.Session.Time
+	if timezone != "" && timezone != "Local" {
+		if zone, err := time.LoadLocation(timezone); err == nil {
+			startsAt = startsAt.In(zone)
+		}
+	}
+	return fmt.Sprintf("%s %s starts at %s!", r.Location, r.Session.DisplayName(), startsAt.Format("15:04"))
+}
+
+type AlertFn func(ctx context.Context, reminder SessionReminder)
+
+// SendTelegramAlert broadcasts a reminder in each subscribed chat's time zone.
 func SendTelegramAlert(tg MessageSender, subscribers SubscribersLister) AlertFn {
 	return sendAlert(tg, subscribers, subscribersBackoff)
 }
 
 func sendAlert(tg MessageSender, subscribers SubscribersLister, backoff time.Duration) AlertFn {
-	return func(ctx context.Context, msg string) {
+	return func(ctx context.Context, reminder SessionReminder) {
 		chats, err := getSubscribers(ctx, subscribers, backoff)
 		if err != nil {
 			slog.ErrorContext(ctx, "alert not sent: unable to get subscribers", slog.Any("error", err))
 			return
 		}
-		for i, chatID := range chats {
+		for i, chat := range chats {
 			if i > 0 && !sleep(ctx, broadcastInterval) {
 				return
 			}
-			tg.SendMessageTo(ctx, chatID, msg)
+			tg.SendMessageTo(ctx, chat.ID, reminder.message(chat.Timezone))
 		}
 	}
 }
 
-func getSubscribers(ctx context.Context, subscribers SubscribersLister, backoff time.Duration) ([]int64, error) {
+func getSubscribers(ctx context.Context, subscribers SubscribersLister, backoff time.Duration) ([]subscription.Chat, error) {
 	var err error
 	for attempt := range subscribersAttempts {
 		if attempt > 0 && !sleep(ctx, time.Duration(attempt)*backoff) {
 			return nil, ctx.Err()
 		}
-		var chats []int64
+		var chats []subscription.Chat
 		if chats, err = subscribers.GetAllSubscribedChats(ctx); err == nil {
 			return chats, nil
 		}
@@ -84,14 +103,19 @@ func NewAlert(fn AlertFn) *Alert {
 }
 
 type messageToBeFired struct {
-	Message string
-	Time    time.Time
+	Reminder SessionReminder
+	Time     time.Time
 }
 
-// Push schedules msg at t, replacing the previously scheduled message.
-func (a *Alert) Push(ctx context.Context, t time.Time, msg string) {
+func (m messageToBeFired) equal(other messageToBeFired) bool {
+	return m.Time.Equal(other.Time) && m.Reminder.Location == other.Reminder.Location &&
+		m.Reminder.Session.Name == other.Reminder.Session.Name && m.Reminder.Session.Time.Equal(other.Reminder.Session.Time)
+}
+
+// Push schedules reminder at t, replacing the previously scheduled reminder.
+func (a *Alert) Push(ctx context.Context, t time.Time, reminder SessionReminder) {
 	select {
-	case a.messages <- messageToBeFired{Message: msg, Time: t}:
+	case a.messages <- messageToBeFired{Reminder: reminder, Time: t}:
 	case <-ctx.Done():
 	}
 }
@@ -110,14 +134,14 @@ func (a *Alert) Start(ctx context.Context) {
 	for {
 		select {
 		case msg := <-a.messages:
-			if nextMessage == msg {
+			if timer != nil && nextMessage.equal(msg) {
 				continue
 			}
 			nextMessage = msg
 			if timer != nil {
 				timer.Stop()
 			}
-			timer = time.AfterFunc(time.Until(msg.Time), func() { a.fn(ctx, msg.Message) })
+			timer = time.AfterFunc(time.Until(msg.Time), func() { a.fn(ctx, msg.Reminder) })
 		case <-ctx.Done():
 			return
 		}

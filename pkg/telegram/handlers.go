@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -17,6 +18,7 @@ const (
 		"/unsubscribe - stop the alerts\n" +
 		"/nextrace - show the next race week"
 	errorMessage = "Something went wrong, please try again later."
+	timezoneHelp = "Use /timezone Area/City to set your time zone, or /timezone reset to use the bot default."
 )
 
 type Subscriber interface {
@@ -24,14 +26,22 @@ type Subscriber interface {
 	Unsubscribe(ctx context.Context, id int64) error
 }
 
+type TimezonePreferences interface {
+	GetTimezone(ctx context.Context, id int64) (string, error)
+	SetTimezone(ctx context.Context, id int64, timezone string) error
+	ResetTimezone(ctx context.Context, id int64) error
+}
+
 type Handlers struct {
 	subscriber         Subscriber
+	timezonePrefs      TimezonePreferences
 	raceWeekRepository f1calendar.RaceWeekRepository
 }
 
-func NewTelegramBotHandlers(subscriber Subscriber, raceWeekRepository f1calendar.RaceWeekRepository) *Handlers {
+func NewTelegramBotHandlers(subscriber Subscriber, timezonePrefs TimezonePreferences, raceWeekRepository f1calendar.RaceWeekRepository) *Handlers {
 	return &Handlers{
 		subscriber:         subscriber,
+		timezonePrefs:      timezonePrefs,
 		raceWeekRepository: raceWeekRepository,
 	}
 }
@@ -39,7 +49,8 @@ func NewTelegramBotHandlers(subscriber Subscriber, raceWeekRepository f1calendar
 func (t *Handlers) RegisterHandlers(b *bot.Bot) {
 	b.RegisterHandlerMatchFunc(matchCommand("unsubscribe"), HandleOnUnsubscribe(t.subscriber))
 	b.RegisterHandlerMatchFunc(matchCommand("subscribe"), HandleOnSubscribe(t.subscriber))
-	b.RegisterHandlerMatchFunc(matchCommand("nextrace"), HandleOnRaceWeek(t.raceWeekRepository))
+	b.RegisterHandlerMatchFunc(matchCommand("nextrace"), HandleOnRaceWeek(t.raceWeekRepository, t.timezonePrefs))
+	b.RegisterHandlerMatchFunc(matchCommand("timezone"), HandleOnTimezone(t.timezonePrefs))
 }
 
 // matchCommand matches "/<cmd>" and "/<cmd>@botname" in private chats, groups and channels.
@@ -49,8 +60,11 @@ func matchCommand(cmd string) bot.MatchFunc {
 		if msg == nil {
 			return false
 		}
-		first, _, _ := strings.Cut(msg.Text, " ")
-		name, _, _ := strings.Cut(first, "@")
+		fields := strings.Fields(msg.Text)
+		if len(fields) == 0 {
+			return false
+		}
+		name, _, _ := strings.Cut(fields[0], "@")
 		return name == "/"+cmd
 	}
 }
@@ -65,7 +79,11 @@ func HandleDefault() bot.HandlerFunc {
 		if msg.Chat.Type != models.ChatTypePrivate && !strings.HasPrefix(msg.Text, "/") {
 			return
 		}
-		reply(ctx, b, msg.Chat.ID, helpMessage, "")
+		text := helpMessage
+		if msg.Chat.Type == models.ChatTypePrivate {
+			text += "\n/timezone - set or reset your time zone"
+		}
+		reply(ctx, b, msg.Chat.ID, text, "")
 	}
 }
 
@@ -99,7 +117,46 @@ func HandleOnUnsubscribe(subscriber Subscriber) bot.HandlerFunc {
 	}
 }
 
-func HandleOnRaceWeek(raceWeekRepository f1calendar.RaceWeekRepository) bot.HandlerFunc {
+func HandleOnTimezone(prefs TimezonePreferences) bot.HandlerFunc {
+	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
+		msg := getMessage(update)
+		if msg == nil {
+			return
+		}
+		if msg.Chat.Type != models.ChatTypePrivate {
+			reply(ctx, b, msg.Chat.ID, "Set your time zone in a private chat with me.", "")
+			return
+		}
+		fields := strings.Fields(msg.Text)
+		if len(fields) != 2 {
+			reply(ctx, b, msg.Chat.ID, timezoneHelp, "")
+			return
+		}
+
+		var text string
+		var err error
+		zone := fields[1]
+		if strings.EqualFold(zone, "reset") {
+			err = prefs.ResetTimezone(ctx, msg.Chat.ID)
+			text = "Your time zone has been reset to the bot default."
+		} else {
+			loc, loadErr := time.LoadLocation(zone)
+			if loadErr != nil || loc == time.Local {
+				reply(ctx, b, msg.Chat.ID, "Unknown time zone. "+timezoneHelp, "")
+				return
+			}
+			err = prefs.SetTimezone(ctx, msg.Chat.ID, zone)
+			text = "Your time zone is now " + zone + "."
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "unable to update time zone", slog.Int64("chat_id", msg.Chat.ID), slog.Any("error", err))
+			text = errorMessage
+		}
+		reply(ctx, b, msg.Chat.ID, text, "")
+	}
+}
+
+func HandleOnRaceWeek(raceWeekRepository f1calendar.RaceWeekRepository, prefs TimezonePreferences) bot.HandlerFunc {
 	return func(ctx context.Context, b *bot.Bot, update *models.Update) {
 		msg := getMessage(update)
 		if msg == nil {
@@ -112,7 +169,17 @@ func HandleOnRaceWeek(raceWeekRepository f1calendar.RaceWeekRepository) bot.Hand
 			slog.ErrorContext(ctx, "unable to get race week", slog.Any("error", err))
 			text = errorMessage
 		case rw != nil:
-			text, parseMode = rw.String(), models.ParseModeHTML
+			var loc *time.Location
+			if msg.Chat.Type == models.ChatTypePrivate {
+				zone, err := prefs.GetTimezone(ctx, msg.Chat.ID)
+				if err != nil {
+					slog.WarnContext(ctx, "unable to read time zone", slog.Int64("chat_id", msg.Chat.ID), slog.Any("error", err))
+				} else if zone != "" && zone != "Local" {
+					// Use the configured default if a saved zone is no longer available.
+					loc, _ = time.LoadLocation(zone)
+				}
+			}
+			text, parseMode = rw.FormatIn(loc), models.ParseModeHTML
 		}
 		reply(ctx, b, msg.Chat.ID, text, parseMode)
 	}

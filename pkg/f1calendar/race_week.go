@@ -56,10 +56,25 @@ func (r *RaceWeek) upcoming(now time.Time) *RaceWeek {
 }
 
 func (r RaceWeek) String() string {
+	return r.FormatIn(nil)
+}
+
+// FormatIn renders the session times in loc. A nil loc uses the calendar's time zone.
+func (r RaceWeek) FormatIn(loc *time.Location) string {
 	tw := table.NewWriter()
 	title := r.Location
 	if len(r.Sessions) > 0 {
-		title += fmt.Sprintf(" (TZ: %s)", r.Sessions[0].Time.Location())
+		displayZone := loc
+		if displayZone == nil {
+			displayZone = r.Sessions[0].Time.Location()
+		}
+		title += fmt.Sprintf(" (TZ: %s)", displayZone)
+	}
+	if loc != nil {
+		// Keep the full name of the selected zone visible in the title.
+		style := tw.Style()
+		frame := style.Box.PaddingLeft + style.Box.PaddingRight + style.Box.Left + style.Box.Right
+		style.Size.WidthMin = text.StringWidthWithoutEscSequences(title + frame)
 	}
 	tw.SetTitle(title)
 	tw.AppendHeader(table.Row{"Session", "Time"})
@@ -69,7 +84,11 @@ func (r RaceWeek) String() string {
 	})
 
 	for _, v := range r.Sessions {
-		tw.AppendRow(table.Row{v.DisplayName(), v.Time.Format("Mon 02 Jan 15:04")})
+		startsAt := v.Time
+		if loc != nil {
+			startsAt = startsAt.In(loc)
+		}
+		tw.AppendRow(table.Row{v.DisplayName(), startsAt.Format("Mon 02 Jan 15:04")})
 	}
 
 	return fmt.Sprintf("<pre>%s</pre>", tw.Render())

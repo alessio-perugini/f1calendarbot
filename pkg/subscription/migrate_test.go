@@ -17,6 +17,6 @@ func TestLoadMigrations(t *testing.T) {
 		must.NotEq(t, "", m.sql)
 		versions = append(versions, m.version)
 	}
-	must.Eq(t, []int{1, 2}, versions)
-	must.Eq(t, legacyVersion, versions[len(versions)-1])
+	must.Eq(t, []int{1, 2, 3}, versions)
+	must.Eq(t, 2, legacyVersion)
 }

@@ -2,7 +2,6 @@ package f1calendar
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 )
@@ -58,11 +57,10 @@ func (e *Engine) prepareNotificationTriggers(ctx context.Context) {
 	slog.InfoContext(ctx, "next f1 event", slog.String("location", calendar.Location))
 
 	// A past alertAt (e.g. a restart inside the alert window) fires right away.
-	// The message must not depend on the current time, so that every tick pushes
-	// the same message and Alert sends it only once.
+	// Each tick pushes the same session and time, so Alert sends it only once.
 	nextSession := calendar.Sessions[0]
 	e.alertService.Push(ctx,
 		nextSession.Time.Add(-alertBefore),
-		fmt.Sprintf("%s %s starts at %s!", calendar.Location, nextSession.DisplayName(), nextSession.Time.Format("15:04")),
+		SessionReminder{Location: calendar.Location, Session: nextSession},
 	)
 }
