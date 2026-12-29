@@ -12,6 +12,11 @@ You can go on telegram and search for: [@f1CalendarAlert_bot](https://t.me/f1Cal
 
 `/nextrace` Use to get the next GP info
 
+In a private chat, use `/timezone Europe/Moscow` to set the time zone used by
+`/nextrace` and session reminders. Use another IANA time zone name to change it,
+or `/timezone reset` to use the bot default. Group and channel chats use the
+bot default. Reminders are still sent 10 minutes before each session.
+
 ## ⚙️ Configuration
 
 | Variable | Required | Description |

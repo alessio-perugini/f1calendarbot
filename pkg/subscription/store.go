@@ -3,8 +3,15 @@ package subscription
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
+
+// Chat is a subscribed chat and its optional time zone preference.
+type Chat struct {
+	ID       int64
+	Timezone string
+}
 
 type Store struct {
 	db *sql.DB
@@ -46,20 +53,57 @@ func (s *Store) Migrate(ctx context.Context, oldID, newID int64) error {
 	return nil
 }
 
-func (s *Store) GetAllSubscribedChats(ctx context.Context) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT telegram_id FROM subscribers`)
+// GetTimezone returns the chat's preferred zone, or an empty string if unset.
+func (s *Store) GetTimezone(ctx context.Context, id int64) (string, error) {
+	var timezone string
+	err := s.db.QueryRowContext(ctx, `SELECT timezone FROM chat_timezones WHERE telegram_id = ?`, id).Scan(&timezone)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading time zone for chat %d: %w", id, err)
+	}
+	return timezone, nil
+}
+
+func (s *Store) SetTimezone(ctx context.Context, id int64, timezone string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO chat_timezones(telegram_id, timezone) VALUES (?, ?)
+		ON CONFLICT (telegram_id) DO UPDATE SET timezone = excluded.timezone`,
+		id, timezone,
+	)
+	if err != nil {
+		return fmt.Errorf("setting time zone for chat %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) ResetTimezone(ctx context.Context, id int64) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_timezones WHERE telegram_id = ?`, id); err != nil {
+		return fmt.Errorf("resetting time zone for chat %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) GetAllSubscribedChats(ctx context.Context) ([]Chat, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT s.telegram_id, COALESCE(t.timezone, '')
+		FROM subscribers AS s
+		LEFT JOIN chat_timezones AS t ON t.telegram_id = s.telegram_id
+		    AND (s.telegram_chat_type = 'private' OR s.telegram_chat_type IS NULL)`,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("listing subscribed chats: %w", err)
 	}
 	defer rows.Close()
 
-	var res []int64
+	var res []Chat
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var chat Chat
+		if err := rows.Scan(&chat.ID, &chat.Timezone); err != nil {
 			return nil, fmt.Errorf("scanning subscribed chat: %w", err)
 		}
-		res = append(res, id)
+		res = append(res, chat)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating subscribed chats: %w", err)

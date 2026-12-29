@@ -25,12 +25,16 @@ func TestEngine_prepareNotificationTriggers(t *testing.T) {
 		{
 			name: "schedules alert 10 minutes before next session",
 			repo: &fakeRepo{rw: session(time.Hour)},
-			want: &messageToBeFired{Time: now.Add(50 * time.Minute), Message: "Las Vegas Practice 1 starts at 11:00!"},
+			want: &messageToBeFired{Time: now.Add(50 * time.Minute), Reminder: SessionReminder{
+				Location: "Las Vegas", Session: SessionToBeDone{Name: "fp1", Time: now.Add(time.Hour)},
+			}},
 		},
 		{
 			name: "inside the alert window the past time is still pushed",
 			repo: &fakeRepo{rw: session(5 * time.Minute)},
-			want: &messageToBeFired{Time: now.Add(-5 * time.Minute), Message: "Las Vegas Practice 1 starts at 10:05!"},
+			want: &messageToBeFired{Time: now.Add(-5 * time.Minute), Reminder: SessionReminder{
+				Location: "Las Vegas", Session: SessionToBeDone{Name: "fp1", Time: now.Add(5 * time.Minute)},
+			}},
 		},
 		{name: "no race", repo: &fakeRepo{}},
 		{name: "repository error", repo: &fakeRepo{err: errors.New("boom")}},
